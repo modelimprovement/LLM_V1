@@ -164,6 +164,8 @@ class ConversationViewModel {
 
     private var chatSession: ChatSession?
     private var generationTask: Task<Void, Never>?
+    private var pendingUserMessage: PersistedMessage?
+    private var titleBeforeSend: String?
     private let conversation: Conversation
     private let modelContext: SwiftData.ModelContext
 
@@ -196,6 +198,28 @@ class ConversationViewModel {
     func cancel() {
         generationTask?.cancel()
         generationTask = nil
+
+        guard isGenerating else { return }
+
+        if let pendingUserMessage {
+            modelContext.delete(pendingUserMessage)
+        }
+        if let last = messages.last, last.role == .assistant, last.text.isEmpty {
+            messages.removeLast()
+        }
+        if let last = messages.last, last.role == .user {
+            messages.removeLast()
+        }
+        if let titleBeforeSend {
+            conversation.title = titleBeforeSend
+        }
+        try? modelContext.save()
+
+        pendingUserMessage = nil
+        titleBeforeSend = nil
+        isGenerating = false
+
+        initializeSession()
     }
 
     func send() {
@@ -206,7 +230,7 @@ class ConversationViewModel {
 
         let userMessage = ChatMessage(role: .user, text: prompt)
         messages.append(userMessage)
-        persistMessage(role: .user, text: prompt)
+        pendingUserMessage = persistMessage(role: .user, text: prompt)
 
         let assistantMessage = ChatMessage(role: .assistant, text: "")
         messages.append(assistantMessage)
@@ -214,8 +238,8 @@ class ConversationViewModel {
         errorMessage = nil
 
         if messages.count == 2 {
-            let title = String(prompt.prefix(50))
-            conversation.title = title
+            titleBeforeSend = conversation.title
+            conversation.title = String(prompt.prefix(50))
         }
 
         generationTask = Task {
@@ -225,7 +249,7 @@ class ConversationViewModel {
                     messages[messages.count - 1].text += chunk
                 }
                 if !Task.isCancelled {
-                    persistMessage(role: .assistant, text: messages[messages.count - 1].text)
+                    _ = persistMessage(role: .assistant, text: messages[messages.count - 1].text)
                 }
             } catch {
                 if !Task.isCancelled {
@@ -238,13 +262,16 @@ class ConversationViewModel {
             if !Task.isCancelled {
                 conversation.lastModifiedAt = .now
                 try? modelContext.save()
+                pendingUserMessage = nil
+                titleBeforeSend = nil
+                isGenerating = false
             }
-            isGenerating = false
             generationTask = nil
         }
     }
 
-    private func persistMessage(role: MessageRole, text: String) {
+    @discardableResult
+    private func persistMessage(role: MessageRole, text: String) -> PersistedMessage {
         let message = PersistedMessage(
             role: role,
             text: text,
@@ -253,6 +280,7 @@ class ConversationViewModel {
         )
         modelContext.insert(message)
         try? modelContext.save()
+        return message
     }
 }
 
